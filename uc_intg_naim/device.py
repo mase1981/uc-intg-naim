@@ -27,6 +27,7 @@ class NaimDevice(PollingDevice):
         self._device_config = device_config
         self._client: NaimClient | None = None
         self._connect_lock: asyncio.Lock = asyncio.Lock()
+        self._lifecycle_lock: asyncio.Lock = asyncio.Lock()
         self._state: str = "UNAVAILABLE"
         self._power: bool | None = None
         self._volume: int = 0
@@ -148,6 +149,10 @@ class NaimDevice(PollingDevice):
     def bit_depth(self) -> str:
         return self._bit_depth
 
+    async def connect(self) -> bool:
+        async with self._lifecycle_lock:
+            return await super().connect()
+
     async def establish_connection(self) -> NaimClient:
         # Never raise when the streamer is unreachable: a failed connect() is not
         # retried by the framework (e.g. Remote waking from standby before its
@@ -211,13 +216,14 @@ class NaimDevice(PollingDevice):
                 self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
 
     async def disconnect(self) -> None:
-        self._state = "UNAVAILABLE"
-        # Stop the poll task first so it cannot reopen the client while closing.
-        await super().disconnect()
-        async with self._connect_lock:
-            if self._client:
-                await self._client.disconnect()
-                self._client = None
+        async with self._lifecycle_lock:
+            self._state = "UNAVAILABLE"
+            # Stop the poll task first so it cannot reopen the client while closing.
+            await super().disconnect()
+            async with self._connect_lock:
+                if self._client:
+                    await self._client.disconnect()
+                    self._client = None
 
     async def _update_state(self) -> None:
         power = await self._client.get_power_state()
